@@ -148,6 +148,8 @@ function showNote() {
 
 // llama-server answers /health with 200 once the model is loaded (it sends CORS headers by default)
 async function waitReady(timeoutMs = 240000) {
+  // an https page cannot fetch plain-http llama-server (mixed content): just wait a fixed time
+  if (location.protocol === "https:") { await sleep(15000); return false; }
   const url = location.protocol + "//" + location.hostname + ":" + ui.llama_port + "/health";
   const t0 = Date.now();
   while (Date.now() - t0 < timeoutMs) {
@@ -190,10 +192,12 @@ function buildTabs() {
   tabs.forEach(([name, port], i) => {
     const b = document.createElement("button"); b.textContent = name;
     b.onclick = () => {
+      // an https page cannot embed plain-http terminals (mixed content): open them in a new tab
+      if (location.protocol === "https:") { window.open("http://" + host + ":" + port + "/", "_blank"); return; }
       [...nav.children].forEach(c => c.classList.remove("active")); b.classList.add("active");
-      $("frame").src = location.protocol + "//" + host + ":" + port + "/";
+      $("frame").src = "http://" + host + ":" + port + "/";
     };
-    nav.appendChild(b); if (i === 0) b.click();
+    nav.appendChild(b); if (i === 0 && location.protocol !== "https:") b.click();
   });
 }
 

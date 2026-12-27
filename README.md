@@ -103,12 +103,24 @@ Measured on the author's machine; treat as starting points.
 - **Polaris runtime PM ("BACO")** can make `sensors` show N/A and `power1_cap` return "Device or resource busy". `gpu-limits.sh` writes `on` to `power/control` for that reason.
 - hwmon numbers change across reboots, so temperatures are looked up by PCI address.
 
+## HTTPS (reverse proxy)
+
+`control_server.py` speaks plain HTTP. To get HTTPS and a password, put a reverse proxy in front of port 9000 (it serves both the panel and the API). A [Caddy](https://caddyserver.com) example is in [`caddy/Caddyfile.example`](caddy/Caddyfile.example):
+
+- **LAN only**: `tls internal` makes Caddy issue certificates from its own CA. Your browser will warn until you trust Caddy's root certificate. On the server it is usually at `/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`; copy it to your PC and trust it (macOS: Keychain Access → add to *System* → set to *Always Trust*).
+- **From the internet**: use a real domain, which gives you automatic Let's Encrypt certificates. Keep `basic_auth` **and** `server.auth_token` on, and think about whether you really need it: this service can start processes.
+
+Limitations when the panel is opened over HTTPS:
+
+- The Crush / log terminals (ttyd) and llama-server are still plain HTTP. Browsers block that inside an HTTPS page ("mixed content"), so the panel **opens those tabs in a new browser tab** instead of embedding them, and the loading overlay uses a fixed 15 s wait instead of polling `/health`.
+- Proxying the ttyd ports through HTTPS (path-based, e.g. `/term/crush`) would fix that, but is not implemented. Do not publish the ttyd ports without authentication; the Crush terminal is writable.
+
 ## Security
 
 This server **starts processes on your machine**. The browser terminal (ttyd) gives a **writable shell-like Crush session** to anyone who can reach its port.
 
 - Default bind is `127.0.0.1`. If you bind to a LAN address, set `server.auth_token` **and** `crush.ttyd_credential`, and firewall ports 9000 and 7681–7684.
-- Never put it on the public internet. There is no TLS.
+- Prefer not to put it on the public internet. The server has no TLS of its own; if you must, terminate TLS and require a password in a reverse proxy (see above).
 - `config.toml` and `models.toml` are git-ignored; keep tokens out of the repo.
 
 ## Status and limits

@@ -104,12 +104,24 @@ journalctl -u llm-crush-switcher -f
 - **Polaris のランタイム PM（BACO）**が原因で、`sensors` が N/A になったり、`power1_cap` が「Device or resource busy」を返すことがあります。`gpu-limits.sh` は、そのため `power/control` に `on` を書き込みます。
 - hwmon の番号は再起動で変わるので、温度は PCI アドレスで引いています。
 
+## HTTPS（リバースプロキシ）
+
+`control_server.py` は、平文の HTTP で動きます。HTTPS とパスワードが必要なら、9000番の前にリバースプロキシを置いてください（9000番が、パネルと API の両方を配信します）。[Caddy](https://caddyserver.com) の例が、[`caddy/Caddyfile.example`](caddy/Caddyfile.example) にあります。
+
+- **LAN 内だけ**: `tls internal` で、Caddy が自前の CA から証明書を発行します。Caddy のルート証明書を信頼するまで、ブラウザは警告を出します。サーバー上では、たいてい `/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt` にあります。これを PC にコピーして、信頼してください（macOS: キーチェーンアクセスの「システム」に追加し、「常に信頼」に設定）。
+- **インターネットから**: 実際のドメインを使うと、Let's Encrypt の証明書が自動で取得されます。`basic_auth` **と** `server.auth_token` の両方を有効にして、本当に必要か、よく考えてください。このサービスは、プロセスを起動できます。
+
+パネルを HTTPS で開いたときの制限:
+
+- Crush やログの端末（ttyd）と llama-server は、平文の HTTP のままです。HTTPS のページの中に、HTTP のページは埋め込めない（混在コンテンツ）ため、パネルは、それらのタブを**埋め込まず、新しいブラウザタブで開き**ます。また、ロード待ちの表示は、`/health` の確認ではなく、15秒の固定待ちになります。
+- ttyd のポートも、HTTPS で中継すれば（`/term/crush` のようなパス方式で）解決しますが、実装していません。認証なしで ttyd のポートを公開しないでください。Crush の端末は、書き込み可能です。
+
 ## セキュリティ
 
 このサーバーは、**あなたのマシン上でプロセスを起動します**。ブラウザ端末（ttyd）は、ポートに届く誰にでも、**書き込み可能な Crush セッション**を見せます。
 
 - 既定の bind は `127.0.0.1` です。LAN のアドレスに bind する場合は、`server.auth_token` **と** `crush.ttyd_credential` を設定し、9000番と 7681〜7684番をファイアウォールで絞ってください。
-- インターネットには公開しないでください。TLS はありません。
+- インターネットへの公開は、できれば避けてください。サーバー自身に TLS はありません。公開するなら、リバースプロキシで TLS を終端し、パスワードを必須にしてください（上記）。
 - `config.toml` と `models.toml` は git の管理対象外です。トークンをリポジトリに入れないでください。
 
 ## 状態と制限

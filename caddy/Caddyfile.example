@@ -1,0 +1,47 @@
+# Example Caddyfile: put HTTPS and a password in front of llm-crush-switcher.
+# Replace every <placeholder>.  Use ONE of the two site blocks below.
+#
+# control_server.py serves the panel AND the API on its own port (9000), so a
+# single reverse_proxy is enough.  It has no TLS of its own.
+#
+# Create the password hash with:   caddy hash-password
+# Then check and reload:           caddy validate --config /etc/caddy/Caddyfile
+#                                  sudo systemctl reload caddy
+
+# ---------------------------------------------------------------------------
+# A) LAN only: HTTPS with Caddy's internal CA (no domain needed)
+#    Open https://<server-lan-ip>:8443/ . Browsers warn until they trust Caddy's
+#    root certificate (see README, "HTTPS").
+# ---------------------------------------------------------------------------
+https://<server-lan-ip>:8443 {
+	tls internal
+	basic_auth {
+		<user> <hash-from-caddy-hash-password>
+	}
+	reverse_proxy localhost:9000
+}
+
+# ---------------------------------------------------------------------------
+# B) Reachable from the internet: a real domain + automatic Let's Encrypt.
+#    The domain's DNS must point at this machine and ports 80/443 must be forwarded.
+#    Think twice: this lets the internet reach a service that can start
+#    processes.  Keep basic_auth AND set server.auth_token in config.toml.
+# ---------------------------------------------------------------------------
+# {
+# 	email <your-email>        # used by Let's Encrypt for expiry notices
+# }
+#
+# <your-domain> {
+# 	basic_auth {
+# 		<user> <hash-from-caddy-hash-password>
+# 	}
+# 	reverse_proxy localhost:9000
+# }
+
+# ---------------------------------------------------------------------------
+# Limitation: the Crush / log terminals (ttyd, ports 7681-7684) and llama-server
+# (8080) are plain HTTP.  A page served over HTTPS may not embed them (browsers
+# block "mixed content"), so the panel opens those tabs in a new browser tab
+# instead of showing them inline.  Do NOT proxy the ttyd ports to the internet
+# without authentication: the Crush terminal is writable.
+# ---------------------------------------------------------------------------
