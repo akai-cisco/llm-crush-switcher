@@ -74,6 +74,7 @@ journalctl -u llm-crush-switcher -f
 補足:
 
 - **Crush の中でモデルを選んでも、llama-server は切り替わりません。** 先にパネルか API で切り替え、Crush では同じ id を選んでください。
+- 新しい Crush セッションの**最初のリクエストは遅くなります**。Crush は、約12k トークンのシステムプロンプト（ツール、スキル、MCP の定義）を最初に送ります。古い GPU の入力処理は約50 tok/s しかないので、初回は約4分かかります。2回目以降は、llama-server のプロンプトキャッシュが効きます。使わない MCP サーバーやスキルを無効にすると、短くなります。
 - `crush.json` の `context_window` は、llama-server に渡した `-c` と同じ値にしてください。上限の手前で Crush が履歴を圧縮します。MCP ツールの検索結果は大きくなりがちです。`request (N tokens) exceeds the available context size` が出たら、`-c` を上げるか（attention の層が少ないモデルなら負担は小さい）、履歴を圧縮してください。
 - 私の環境では、Crush の「Thinking」トグルでは、サーバー側の推論（reasoning）は止まりませんでした。制御するには、`args` に `--reasoning off` や `--reasoning-effort low` を指定します。
 
@@ -172,7 +173,7 @@ enabled = true
 
 ## 状態と制限
 
-- 日常的に使っている、筆者の非公開の制御サーバーが元です（Ubuntu 26.04、Dell Precision 5820、Xeon W-2123、RAM 32GB、RX 470 8GB ×2、llama.cpp b13716、Crush v0.99.0）。
+- 日常的に使っている、筆者の非公開の制御サーバーが元です（Ubuntu 26.04、Dell Precision 5820、Xeon W-2123、RAM 32GB、RX 470 8GB ×2、llama.cpp b13716、Crush v0.99.0。`openai-compat` でのツール呼び出しは、Crush v1.2.1 でも確認）。
 - この公開版は、リファクタリングしたものです（設定の TOML 化、機能の任意化。非公開版の SD / VLM / RAG 検索のエンドポイントは除外）。偽の `llama-server` を使って、動作を確認しました（切り替え、認証、ウォッチドッグの復旧、tokens/s の取得）。電力スロットル・縮退・停止のロジックは、模擬の温度でも確認しました（段階的な引き下げ、ヒステリシス、下限、停止）。筆者の非公開版では、長いセッションの実機で動作を確認しました。高温のカードの上限が 55W から 45W まで下がって戻り、モデルの切り替えも停止も起きず、生成が遅くなったとも感じませんでした（ベンチマークは未実施）。ttyd、DuckDuckGo、埋め込みの経路は、元のロジックのまま移しましたが、**サンドボックスのテストでは再実行していません**。問題があれば、報告してください。
 - 1ユーザー、同時に1モデル（`--parallel 1`）、1台のマシンが前提です。
 

@@ -73,6 +73,7 @@ Copy the provider from [`examples/crush.json`](examples/crush.json) into `~/.con
 Notes:
 
 - Selecting a model **inside Crush does not switch llama-server**. Switch with the panel / API first, then pick the same id in Crush.
+- The first request of a new Crush session is slow: Crush sends a ~12k-token system prompt (tools, skills, MCP definitions) and old GPUs process input at only ~50 tok/s, so expect ~4 minutes once; later turns hit llama-server's prompt cache. Disabling MCP servers / skills you do not use shortens it.
 - Set `context_window` in `crush.json` to the `-c` you gave llama-server so Crush compacts the history before the limit. Search results from MCP tools can be large; if you see `request (N tokens) exceeds the available context size`, raise `-c` (cheap for models with few attention layers) or compact.
 - Crush's "Thinking" toggle did not turn off the server-side reasoning in my setup; use `--reasoning off` / `--reasoning-effort low` in `args` to control it.
 
@@ -171,7 +172,7 @@ This server **starts processes on your machine**. The browser terminal (ttyd) gi
 
 ## Status and limits
 
-- Derived from the author's private control server that has been used daily (Ubuntu 26.04, Dell Precision 5820, Xeon W-2123, 32 GB RAM, 2 × RX 470 8 GB, llama.cpp b13716, Crush v0.99.0).
+- Derived from the author's private control server that has been used daily (Ubuntu 26.04, Dell Precision 5820, Xeon W-2123, 32 GB RAM, 2 × RX 470 8 GB, llama.cpp b13716, Crush v0.99.0; `openai-compat` with tool calls also checked on Crush v1.2.1).
 - This public version is a refactor (config in TOML, features made optional, SD / VLM / RAG-search endpoints of the private version removed). It was smoke-tested with a fake `llama-server` (switching, auth, watchdog recovery, tokens/s parsing). The power-throttle / fallback / stop logic was additionally checked with simulated temperatures (stepping down, hysteresis, floor, stop). In the author's private version it has been observed on real hardware during long sessions: the hot card's cap stepped down from 55 W to 45 W and back without any model swap or stop, and generation did not feel slower (not benchmarked). The ttyd, DuckDuckGo and embedding paths were ported unchanged but **not re-run in the sandbox test**; please report issues.
 - Single user, single model at a time (`--parallel 1`), one machine.
 
