@@ -1,0 +1,67 @@
+# llm-crush-switcher configuration.
+# Copy to config.toml and edit.  Relative paths are relative to this file.
+# Every key is optional; the values shown are the defaults unless noted.
+
+[server]
+bind = "127.0.0.1"          # "0.0.0.0" to use the panel from another PC on your LAN
+port = 9000
+auth_token = ""             # if set, POST requests need "Authorization: Bearer <token>"
+cors_allow_origin = ""      # leave empty: the panel is served by this server (same origin)
+
+[paths]
+llama_server = "~/llama.cpp/build/bin/llama-server"
+state_dir = "~/.local/state/llm-crush-switcher"
+crush_workspace = "~/crush-workspace"   # directory Crush starts in
+models_file = "models.toml"
+
+[llama]
+host = "127.0.0.1"          # "0.0.0.0" if other machines should reach llama-server directly
+port = 8080
+# Options passed to EVERY model.  Do not add -ngl here (see README: auto-fit).
+common_args = ["--parallel", "1", "--ubatch-size", "256", "--jinja"]
+# Used when a model has no `device_args`.
+default_device_args = ["--device", "Vulkan0,Vulkan1", "--split-mode", "layer"]
+default_model_on_boot = ""  # model key from models.toml; empty = do not start anything
+# Optional: SIGKILL processes still holding these render nodes before a start
+# (cleans up a crashed llama-server).  Leave empty on machines with a desktop.
+orphan_cleanup_devices = []   # e.g. ["/dev/dri/renderD128", "/dev/dri/renderD129"]
+
+[watchdog]
+interval = 15               # seconds between health checks
+cooldown = 60               # minimum seconds between recovery attempts per session
+
+[crush]
+enabled = true              # run Crush in tmux and show it in the browser via ttyd
+command = "crush"
+restart_on_boot = true      # re-create the Crush session when this service starts
+ttyd_bin = ""               # empty = auto-detect with `which ttyd`
+ttyd_port = 7681
+ttyd_credential = ""        # "user:password" -> ttyd basic auth (RECOMMENDED on a LAN)
+log_viewers = true          # read-only log pages for llama-server / ddg / embed
+llm_log_port = 7682
+ddg_log_port = 7683
+embed_log_port = 7684
+
+[ddg]                       # DuckDuckGo MCP server for Crush web search
+enabled = false
+port = 7070
+lan_ip = ""                 # this machine's LAN IP (needed when Crush runs elsewhere)
+uvx_bin = ""                # empty = auto-detect with `which uvx`
+
+[embed]                     # optional embedding server for RAG
+enabled = false
+port = 8090
+hf_repo = "dinab/multilingual-e5-base-Q8_0-GGUF"
+hf_file = "multilingual-e5-base-q8_0.gguf"
+default_device = "Vulkan0"  # a model can override with `embed_device` ("none" = CPU)
+
+[thermal]                   # AMD GPUs only (reads /sys/class/hwmon/*/temp1_input)
+enabled = false
+fallback_c = 90             # hot GPU used by the model -> switch to fallback_model
+stop_c = 92                 # any GPU -> stop llama-server until it cools down
+resume_c = 75
+fallback_model = ""         # a light model that avoids the hot GPU (key in models.toml)
+
+[thermal.gpu_pci]           # llama.cpp device name -> PCI address (see `lspci`)
+# Vulkan0 = "0000:17:00.0"
+# Vulkan1 = "0000:65:00.0"

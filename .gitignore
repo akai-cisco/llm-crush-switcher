@@ -1,0 +1,7 @@
+# your local settings (may contain tokens / IPs) - never commit
+config.toml
+models.toml
+*.bak*
+*.log
+__pycache__/
+.DS_Store

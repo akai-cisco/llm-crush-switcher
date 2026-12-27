@@ -1,0 +1,11 @@
+[Unit]
+Description=GPU power caps (llm-crush-switcher)
+Before=llm-crush-switcher.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/gpu-limits.sh
+
+[Install]
+WantedBy=multi-user.target

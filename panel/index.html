@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>llm-crush-switcher</title>
+<style>
+  :root {
+    --bg: #fafafa; --panel: #ffffff; --text: #1d1d1f; --muted: #6b6b73;
+    --line: #dcdce2; --accent: #3b6df0; --accent-text: #fff;
+    --ok: #1a9e55; --warn: #c27a00; --err: #d23b3b; --overlay: rgba(250,250,250,.94);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16161a; --panel: #1e1e24; --text: #ececf0; --muted: #9a9aa6;
+      --line: #34343e; --accent: #5b8cff; --accent-text: #0b1020;
+      --ok: #43c47b; --warn: #e0a33a; --err: #f06a6a; --overlay: rgba(22,22,26,.94);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; background: var(--bg); color: var(--text);
+         font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center;
+           padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  h1 { font-size: 15px; margin: 0 8px 0 0; }
+  select, button { font: inherit; color: var(--text); background: var(--bg);
+                   border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+  select { min-width: 260px; max-width: 100%; }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  button:disabled, select:disabled { opacity: .5; cursor: wait; }
+  .status { display: flex; align-items: center; gap: 8px; margin-left: auto; color: var(--muted); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.ok { background: var(--ok); } .dot.busy { background: var(--warn); } .dot.err { background: var(--err); }
+  .note { padding: 6px 16px; color: var(--muted); border-bottom: 1px solid var(--line); min-height: 34px; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 16px 0; }
+  .bar button.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  .sys { margin-left: auto; display: flex; gap: 14px; font-size: 12px; color: var(--muted);
+         font-variant-numeric: tabular-nums; }
+  .sys b { color: var(--text); font-weight: 600; }
+  .meter { display: inline-block; width: 46px; height: 6px; margin-left: 4px; vertical-align: middle;
+           background: var(--line); border-radius: 3px; overflow: hidden; }
+  .meter i { display: block; height: 100%; width: 0; background: var(--accent); }
+  .meter i.warn { background: var(--warn); } .meter i.crit { background: var(--err); }
+  main { position: relative; flex: 1; min-height: 320px; padding: 8px 16px 16px; }
+  iframe { width: 100%; height: 100%; border: 1px solid var(--line); border-radius: 6px; background: #000; }
+  .overlay { position: absolute; inset: 8px 16px 16px; display: none; flex-direction: column; gap: 6px;
+             align-items: center; justify-content: center; text-align: center;
+             background: var(--overlay); border-radius: 6px; z-index: 5; }
+  .overlay.show { display: flex; }
+  .spinner { width: 40px; height: 40px; border: 4px solid var(--line); border-top-color: var(--accent);
+             border-radius: 50%; animation: spin 1s linear infinite; margin-bottom: 8px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .sub { color: var(--muted); font-size: 12px; }
+  .msg { padding: 4px 16px 0; min-height: 26px; }
+  .msg.err { color: var(--err); }
+  @media (max-width: 640px) { .status, .sys { margin-left: 0; width: 100%; } select { min-width: 0; width: 100%; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>llm-crush-switcher</h1>
+  <select id="model" aria-label="Model"></select>
+  <button id="switch" class="primary">Switch</button>
+  <button id="reload" title="Reload the terminal below">Reload view</button>
+  <div class="status"><span class="dot" id="dot"></span><span id="status">...</span></div>
+</header>
+<div class="note" id="note"></div>
+<div class="msg" id="msg"></div>
+<div class="bar">
+  <span id="tabs" style="display:contents"></span>
+  <div class="sys">
+    <span>CPU <b id="cpu">--%</b><span class="meter"><i id="cpubar"></i></span></span>
+    <span>MEM <b id="mem">--</b><span class="meter"><i id="membar"></i></span></span>
+  </div>
+</div>
+<main>
+  <div class="overlay" id="overlay">
+    <div class="spinner"></div>
+    <div id="ovmsg">Switching...</div>
+    <div class="sub">Loading a model can take 1-2 minutes.</div>
+  </div>
+  <iframe id="frame" title="terminal"></iframe>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let models = [], ui = null, running = null, busy = false;
+
+// the token is only remembered in this browser (optional convenience)
+function getToken() { try { return localStorage.getItem("llmsw_token") || ""; } catch (e) { return ""; } }
+function setToken(t) { try { localStorage.setItem("llmsw_token", t); } catch (e) {} }
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
+  const t = getToken(); if (t) headers["Authorization"] = "Bearer " + t;
+  const r = await fetch(path, Object.assign({}, opts, { headers }));
+  if (r.status === 401) {
+    const t2 = prompt("Control server token (server.auth_token):");
+    if (t2) { setToken(t2); return api(path, opts); }
+  }
+  return r.json();
+}
+
+function say(text, isErr) { $("msg").textContent = text || ""; $("msg").className = "msg" + (isErr ? " err" : ""); }
+
+async function refreshStatus() {
+  if (busy) return;
+  try {
+    const s = await api("/status");
+    running = s.model;
+    const label = (models.find(m => m.key === s.model) || {}).label || s.model;
+    let txt = s.mode === "llm" && s.model ? "Running: " + label : "No model running";
+    const st = s.stats;
+    if (st && (st.gen_tokens_per_sec != null || st.prompt_tokens_per_sec != null)) {
+      const g = st.gen_tokens_per_sec != null ? st.gen_tokens_per_sec.toFixed(1) : "-";
+      const p = st.prompt_tokens_per_sec != null ? st.prompt_tokens_per_sec.toFixed(1) : "-";
+      txt += `  (gen ${g} / prompt ${p} tok/s)`;
+    }
+    $("status").textContent = txt;
+    $("dot").className = "dot " + (s.mode === "llm" ? "ok" : "");
+  } catch (e) {
+    $("status").textContent = "control server unreachable"; $("dot").className = "dot err";
+  }
+}
+
+function meter(el, pct, warnAt, critAt) {
+  const p = Math.max(0, Math.min(100, pct || 0));
+  el.style.width = p + "%"; el.className = p >= critAt ? "crit" : p >= warnAt ? "warn" : "";
+}
+async function refreshSys() {
+  try {
+    const d = await api("/sysinfo");
+    $("cpu").textContent = (d.cpu_percent != null ? d.cpu_percent.toFixed(0) : "--") + "%";
+    meter($("cpubar"), d.cpu_percent, 70, 90);
+    const m = d.mem || {};
+    $("mem").textContent = (m.used_mb / 1024).toFixed(1) + "/" + (m.total_mb / 1024).toFixed(1) + " GB";
+    meter($("membar"), m.total_mb ? m.used_mb / m.total_mb * 100 : 0, 80, 93);
+  } catch (e) {}
+}
+
+function showNote() {
+  const m = models.find(x => x.key === $("model").value);
+  $("note").textContent = m ? m.note : "";
+}
+
+// llama-server answers /health with 200 once the model is loaded (it sends CORS headers by default)
+async function waitReady(timeoutMs = 240000) {
+  const url = location.protocol + "//" + location.hostname + ":" + ui.llama_port + "/health";
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    try { const r = await fetch(url, { cache: "no-store" }); if (r.ok) return true; } catch (e) {}
+    await sleep(2000);
+  }
+  return false;
+}
+
+async function doSwitch() {
+  const key = $("model").value;
+  const label = (models.find(m => m.key === key) || {}).label || key;
+  busy = true; $("switch").disabled = true; $("model").disabled = true; $("dot").className = "dot busy";
+  $("ovmsg").textContent = "Switching to " + label + " ..."; $("overlay").classList.add("show");
+  say("");
+  try {
+    const r = await api("/switch-llm-model", { method: "POST", body: JSON.stringify({ model: key }) });
+    if (!r.ok) throw new Error(r.message || "switch failed");
+    if (r.restarted) { $("ovmsg").textContent = "Loading " + label + " ..."; await waitReady(); }
+    say(r.message, false);
+    reloadView();
+  } catch (e) { say("Error: " + (e.message || e), true); }
+  $("overlay").classList.remove("show");
+  busy = false; $("switch").disabled = false; $("model").disabled = false;
+  refreshStatus();
+}
+
+function reloadView() { const f = $("frame"); if (f.src) f.src = f.src; }
+
+function buildTabs() {
+  const tabs = [], host = location.hostname;
+  if (ui.crush) tabs.push(["Crush", ui.ttyd_port]);
+  if (ui.log_viewers) {
+    if (ui.llm_log_port) tabs.push(["LLM log", ui.llm_log_port]);
+    if (ui.ddg_log_port) tabs.push(["DDG log", ui.ddg_log_port]);
+    if (ui.embed_log_port) tabs.push(["Embed log", ui.embed_log_port]);
+  }
+  tabs.push(["llama.cpp UI", ui.llama_port]);
+  const nav = $("tabs"); nav.innerHTML = "";
+  tabs.forEach(([name, port], i) => {
+    const b = document.createElement("button"); b.textContent = name;
+    b.onclick = () => {
+      [...nav.children].forEach(c => c.classList.remove("active")); b.classList.add("active");
+      $("frame").src = location.protocol + "//" + host + ":" + port + "/";
+    };
+    nav.appendChild(b); if (i === 0) b.click();
+  });
+}
+
+async function init() {
+  try {
+    models = (await api("/models")).models || [];
+    ui = await api("/ui-config");
+  } catch (e) { say("Cannot reach the control server: " + e, true); return; }
+  $("model").innerHTML = models.map(m => `<option value="${m.key}">${m.label}</option>`).join("");
+  $("model").onchange = showNote; showNote();
+  $("switch").onclick = doSwitch; $("reload").onclick = reloadView;
+  buildTabs();
+  await refreshStatus();
+  if (running) { $("model").value = running; showNote(); }
+  refreshSys();
+  setInterval(refreshStatus, 10000);
+  setInterval(refreshSys, 5000);
+}
+init();
+</script>
+</body>
+</html>

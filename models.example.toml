@@ -1,0 +1,78 @@
+# Model definitions.  Copy to models.toml.
+#
+# Each [models."<key>"] table:
+#   label         name shown in the panel
+#   note          free-text memo shown under the selector
+#   args          extra llama-server arguments (-hf downloads from Hugging Face)
+#   device_args   (optional) overrides llama.default_device_args
+#   embed_device  (optional) device for the embedding server while this model runs
+#                 ("none" = run it on the CPU, to free VRAM)
+#
+# Final command line = llama.common_args + --host/--port + device_args + args.
+# llama-server lets the LAST occurrence of a flag win, so `args` can override
+# anything in common_args (e.g. --ubatch-size).
+#
+# Do NOT pass -ngl / --n-gpu-layers unless you must: giving it disables
+# llama.cpp's automatic fitting and an oversized model aborts instead of
+# being fitted to the free VRAM.  Use --fit-target <MiB> to shrink the free-VRAM
+# margin (default 1024 MiB) if the last few layers do not fit.
+#
+# The numbers in the notes were measured on 2 x Radeon RX 470 8GB (Vulkan/RADV),
+# llama.cpp build 13716.  Yours will differ.
+
+[models."muse-glimmer-1.5-30b-iq3xxs"]
+label = "Muse Glimmer 1.5 30B (GSQ-RCO IQ3_XXS)"
+note = "Dense 28B, 3-bit. All layers on GPU (~10 GB), ~10 tok/s generation, 128k context."
+device_args = ["--device", "Vulkan0,Vulkan1", "--split-mode", "layer"]
+args = [
+  "-hf", "ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF:IQ3_XXS",
+  "--no-mmproj", "-c", "131072", "--ubatch-size", "512",
+  "--temp", "1.0", "--top-p", "0.95", "--top-k", "64",
+  "--reasoning-effort", "low",
+]
+
+[models."edama-petit-0.1-31b-a3b"]
+label = "Edama Petit 0.1 31B-A3B (Q4_0)"
+note = "Japanese/English MoE (31B total, ~3B active). ~33 tok/s, runs cool. Weak function calling: good for Q&A, not for agents."
+device_args = ["--device", "Vulkan0,Vulkan1", "--split-mode", "layer"]
+embed_device = "none"
+args = [
+  "-hf", "third-intelligence/edama-petit-0.1-31b-a3b-gguf:Q4_0",
+  "-c", "65536", "--ubatch-size", "512",
+  "--temp", "1.0", "--top-p", "0.95", "--top-k", "20",
+  "--reasoning", "off",
+]
+
+[models."gpt-oss-20b"]
+label = "GPT-OSS 20B"
+note = "MoE. Stable tool calling. Experts of 12 layers are kept on the CPU."
+args = [
+  "-hf", "ggml-org/gpt-oss-20b-GGUF",
+  "--n-gpu-layers", "99",
+  "--n-cpu-moe", "12",
+]
+
+[models."qwen3-coder-30b-a3b"]
+label = "Qwen3-Coder 30B-A3B"
+note = "Coding-focused MoE (30B / 3B active). --n-cpu-moe 24 gave ~23 tok/s."
+args = [
+  "-hf", "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+  "-hff", "Qwen3-Coder-30B-A3B-Instruct-Q3_K_M.gguf",
+  "--n-gpu-layers", "99",
+  "--n-cpu-moe", "24",
+  "-c", "131072",
+]
+
+[models."qwen3-14b"]
+label = "Qwen3 14B (thinking off)"
+note = "Good at tool calling. Thinking is disabled through the chat template."
+args = [
+  "-hf", "Qwen/Qwen3-14B-GGUF:Q4_K_M",
+  "--chat-template-kwargs", '{"enable_thinking":false}',
+]
+
+[models."llama-3.1-8b"]
+label = "Llama-3.1 8B"
+note = "Small and light. JSON-style tool calling."
+device_args = ["--device", "Vulkan1"]
+args = ["-hf", "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF:Q4_K_M"]

@@ -1,0 +1,124 @@
+# llm-crush-switcher
+
+A small control server that **switches the model served by llama.cpp from a web panel or a one-line `curl`**, and keeps a [Crush](https://github.com/charmbracelet/crush) terminal, an optional web-search MCP server and an optional embedding server running next to it. Everything runs in tmux; a watchdog restarts whatever dies.
+
+It was built for a home server with two old 8 GB GPUs (2 × Radeon RX 470, Vulkan) where I swap between many models, but nothing in it is specific to that hardware except the optional AMD thermal guard.
+
+日本語版: [README.ja.md](README.ja.md)
+
+```
+ browser ──► control_server.py (port 9000) ──┬─► tmux "llm"       llama-server  (port 8080, OpenAI API)
+   panel     /status /models /switch-llm-model├─► tmux "crush"     Crush ──► ttyd (port 7681, in the browser)
+                                              ├─► tmux "ddg"       DuckDuckGo MCP  (optional)
+              watchdog (15 s) ◄───────────────├─► tmux "rag-embed" embedding server (optional)
+              thermal guard   ◄───────────────┘
+ Crush ──► http://localhost:8080/v1   (provider type "openai-compat", see below)
+```
+
+## Features
+
+- **Model switching** with one request. Models are plain TOML: `-hf` repo, context size, sampling, device placement.
+- **Web panel** (served by the control server itself): model list, status, tokens/s, and Crush / log terminals in the browser.
+- **Watchdog**: restarts `llama-server`, Crush, ttyd and the helper servers if they die.
+- **Thermal guard** (AMD GPUs): switches to a light fallback model when the GPU the model uses gets too hot, and stops generation before the card crashes.
+- **Per-model embedding device**, so a big model can take the whole VRAM and the embedding server moves to the CPU.
+- Optional bearer-token auth for the API, optional basic auth for the browser terminals.
+
+## Requirements
+
+- Linux with **Python 3.11+** (uses `tomllib`; no pip packages), **tmux**
+- A built **llama.cpp** (`llama-server`). Vulkan example: `cmake -B build -DGGML_VULKAN=ON && cmake --build build -j`
+- Optional: [Crush](https://github.com/charmbracelet/crush), [ttyd](https://github.com/tsl0922/ttyd) (browser terminals), [uv](https://github.com/astral-sh/uv) (`uvx`, for the DuckDuckGo MCP)
+
+## Quick start
+
+```bash
+git clone https://github.com/akai-cisco/llm-crush-switcher && cd llm-crush-switcher
+cp config.example.toml config.toml      # set paths; keep bind = "127.0.0.1" at first
+cp models.example.toml  models.toml     # keep the models you want
+python3 control_server.py               # then open http://127.0.0.1:9000/
+```
+
+Pick a model in the panel and press **Switch**. The first start downloads the model (`-hf`) and loading can take 1–2 minutes.
+
+Without the panel:
+
+```bash
+curl -s localhost:9000/models
+curl -s -X POST localhost:9000/switch-llm-model -d '{"model":"edama-petit-0.1-31b-a3b"}'
+curl -s localhost:9000/status          # {"mode":"llm","model":"...","stats":{"gen_tokens_per_sec":...}}
+```
+
+With `server.auth_token` set, add `-H "Authorization: Bearer <token>"` to POST requests.
+
+### Run as a service
+
+```bash
+./scripts/install.sh                  # systemd unit for the control server
+./scripts/install.sh --gpu-limits     # + AMD GPU power caps (edit /etc/llm-switcher/gpu-limits.conf)
+journalctl -u llm-crush-switcher -f
+```
+
+`KillMode=control-group` is intentional: `systemctl restart` stops every tmux child cleanly, so no orphaned `llama-server` keeps the GPU. The side effect is that **restarting the service resets Crush's conversation history**.
+
+## Using it with Crush
+
+Copy the provider from [`examples/crush.json`](examples/crush.json) into `~/.config/crush/crush.json`. Add one entry per model key from `models.toml` (the `id` must be the same string).
+
+> **Use `"type": "openai-compat"`, not `"openai"`.**
+> With `"openai"`, Crush talks to llama.cpp through the *Responses API* (`/v1/responses`). When it re-sends the conversation after a tool call, it drops fields that llama.cpp requires, and every follow-up request fails with
+> `Bad Request: Cannot determine type of 'item'`. The failing shapes are an assistant item without `"type":"message"` and a `reasoning` item without `summary` (reproduced against llama.cpp build 13716).
+> `openai-compat` uses `/v1/chat/completions`, which works.
+
+Notes:
+
+- Selecting a model **inside Crush does not switch llama-server**. Switch with the panel / API first, then pick the same id in Crush.
+- Set `context_window` in `crush.json` to the `-c` you gave llama-server so Crush compacts the history before the limit. Search results from MCP tools can be large; if you see `request (N tokens) exceeds the available context size`, raise `-c` (cheap for models with few attention layers) or compact.
+- Crush's "Thinking" toggle did not turn off the server-side reasoning in my setup; use `--reasoning off` / `--reasoning-effort low` in `args` to control it.
+
+## Configuration
+
+All keys are documented in [`config.example.toml`](config.example.toml) and [`models.example.toml`](models.example.toml). The ones you will touch most:
+
+| Where | Key | Meaning |
+|---|---|---|
+| config `[server]` | `bind`, `auth_token` | `0.0.0.0` to use the panel from another PC; **set a token if you do** |
+| config `[llama]` | `common_args`, `default_device_args` | flags for every model / default GPU placement |
+| config `[llama]` | `default_model_on_boot` | model started when the service starts |
+| config `[crush]` | `ttyd_credential` | `"user:password"` for the browser terminals |
+| config `[thermal]` | `gpu_pci`, `fallback_model` | map `Vulkan0` → PCI address (`lspci`) and pick a light model |
+| models | `args`, `device_args`, `embed_device` | per-model llama-server flags |
+
+The command line that is run is: `llama-server` + `common_args` + `--host/--port` + `device_args` + the model's `args`. For a repeated flag the **last one wins** in llama-server, so a model can override `--ubatch-size` etc.
+
+## Lessons from running dual 8 GB GPUs (llama.cpp, Vulkan/RADV)
+
+Measured on the author's machine; treat as starting points.
+
+- **Do not pass `-ngl` / `--n-gpu-layers`** unless you must. Setting it disables llama.cpp's automatic fitting, and a model that does not fit aborts (or hangs the machine) instead of being fitted to the free VRAM. For MoE models the auto-fit decides which experts go to the CPU.
+- If the last few layers fall off the GPU, `--fit-target 256` (MiB of free memory to keep, default 1024) often brings all layers back (49/53 → 53/53 layers, 5.8 → 9.3 tok/s for a 28B dense model).
+- **MoE models need all parameters in GPU + RAM.** A 31B-A3B Q4_0 (17.8 GB) ran at ~33 tok/s with ~3.8 GB of experts on the CPU; a 28B dense 3-bit model ran at ~10 tok/s.
+- Hybrid/Mamba and sliding-window models have tiny KV caches, so **128k context costs only a few hundred MB**. Check `n_ctx_train` with `curl localhost:8080/v1/models` before going long, and remember prompt processing is slow on old GPUs (~50 tok/s), so a cold 100k-token prompt takes a long time.
+- **Heat**: the GPU sitting next to the CPU/PSU reached 94 °C and hung (sensors showed 511 °C, `amdgpu` errors, only a power cycle helped). New thermal paste, a power cap (`scripts/gpu-limits.sh`, e.g. 55–65 W for the hot card) and the thermal guard fixed it.
+- **Polaris runtime PM ("BACO")** can make `sensors` show N/A and `power1_cap` return "Device or resource busy". `gpu-limits.sh` writes `on` to `power/control` for that reason.
+- hwmon numbers change across reboots, so temperatures are looked up by PCI address.
+
+## Security
+
+This server **starts processes on your machine**. The browser terminal (ttyd) gives a **writable shell-like Crush session** to anyone who can reach its port.
+
+- Default bind is `127.0.0.1`. If you bind to a LAN address, set `server.auth_token` **and** `crush.ttyd_credential`, and firewall ports 9000 and 7681–7684.
+- Never put it on the public internet. There is no TLS.
+- `config.toml` and `models.toml` are git-ignored; keep tokens out of the repo.
+
+## Status and limits
+
+- Derived from the author's private control server that has been used daily (Ubuntu 26.04, Dell Precision 5820, Xeon W-2123, 32 GB RAM, 2 × RX 470 8 GB, llama.cpp b13716, Crush v0.99.0).
+- This public version is a refactor (config in TOML, features made optional, SD / VLM / RAG-search endpoints of the private version removed). It was smoke-tested with a fake `llama-server` (switching, auth, watchdog recovery, tokens/s parsing). The AMD thermal guard, ttyd, DuckDuckGo and embedding paths were ported unchanged but **not re-run in that test**; please report issues.
+- Single user, single model at a time (`--parallel 1`), one machine.
+
+## License
+
+MIT for this repository (see [LICENSE](LICENSE)).
+
+This repository does **not** contain or redistribute Crush. Crush is licensed under [FSL-1.1-MIT](https://github.com/charmbracelet/crush/blob/main/LICENSE.md) (source-available; each release becomes MIT after two years; commercial products that compete with Crush are excluded). Models downloaded through `-hf` have their own licenses.

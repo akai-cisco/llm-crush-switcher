@@ -1,0 +1,42 @@
+{
+  "$schema": "https://charm.land/crush.json",
+  "providers": {
+    "local-llama": {
+      "name": "Local llama.cpp",
+      "type": "openai-compat",
+      "base_url": "http://localhost:8080/v1",
+      "api_key": "dummy",
+      "models": [
+        {
+          "id": "muse-glimmer-1.5-30b-iq3xxs",
+          "name": "Muse Glimmer 1.5 30B IQ3_XXS (local)",
+          "context_window": 131072,
+          "default_max_tokens": 65536
+        },
+        {
+          "id": "edama-petit-0.1-31b-a3b",
+          "name": "Edama Petit 0.1 31B-A3B (local)",
+          "context_window": 65536,
+          "default_max_tokens": 65536
+        },
+        {
+          "id": "gpt-oss-20b",
+          "name": "GPT-OSS 20B (local)",
+          "context_window": 131072,
+          "default_max_tokens": 65536
+        }
+      ]
+    }
+  },
+  "mcp": {
+    "duckduckgo": {
+      "type": "http",
+      "url": "http://127.0.0.1:7070/mcp",
+      "timeout": 90,
+      "disabled": false
+    }
+  },
+  "options": {
+    "request_timeout": 400
+  }
+}

@@ -1,0 +1,20 @@
+[Unit]
+Description=llm-crush-switcher control server (llama.cpp model switcher + Crush)
+After=network.target
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@INSTALL_DIR@
+ExecStart=@PYTHON@ @INSTALL_DIR@/control_server.py --config @INSTALL_DIR@/config.toml
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+Environment=PYTHONUNBUFFERED=1
+# tmux sessions (llama-server, Crush, ...) are children of this service.
+# KillMode=control-group makes "systemctl restart" stop ALL of them cleanly
+# (side effect: Crush's conversation history is reset on every restart).
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target
