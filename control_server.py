@@ -85,6 +85,15 @@ DEFAULTS = {
         "resume_c": 75,
         "fallback_model": "",
         "gpu_pci": {},
+        "power": {
+            "enabled": False,
+            "soft_c": 85,
+            "relax_c": 78,
+            "step_w": 5,
+            "helper": "/usr/local/sbin/gpu-cap.sh",
+            "base_w": {},
+            "min_w": {},
+        },
     },
 }
 
@@ -450,15 +459,70 @@ def model_devices(model_key):
     return [d for d in dev.split(",") if d]
 
 
+PW = TH["power"]
+_power_now = {}   # PCI address -> watts we last set
+
+
+def _read_cap_w(pci):
+    """Current power cap in watts from sysfs (None if unreadable)."""
+    for h in glob.glob("/sys/class/hwmon/hwmon*"):
+        try:
+            if open(h + "/name").read().strip() != "amdgpu":
+                continue
+            if os.path.basename(os.path.realpath(h + "/device")) != pci:
+                continue
+            return int(open(h + "/power1_cap").read().strip()) // 1000000
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _set_power_cap(pci, watts):
+    """Writing power1_cap needs root, so go through the sudoers-allowed helper."""
+    r = subprocess.run(["sudo", "-n", PW["helper"], pci, str(watts)],
+                       capture_output=True, text=True, timeout=10)
+    ok = r.returncode == 0
+    print(f"[power] {pci} -> {watts}W " + ("OK" if ok else "FAILED: " + (r.stderr or r.stdout).strip()),
+          flush=True)
+    return ok
+
+
+def power_throttle(temps):
+    """First line of defence: lower a hot GPU's power cap one step per watchdog
+    cycle (>= soft_c) and raise it back (< relax_c) up to its base value, so the
+    work continues on the same model instead of being swapped or stopped."""
+    for pci, base in PW["base_w"].items():
+        t = temps.get(pci)
+        if t is None:
+            continue
+        cur = _power_now.get(pci) or _read_cap_w(pci) or base
+        lo = PW["min_w"].get(pci, base)           # no min_w -> never throttled
+        if t >= PW["soft_c"] and cur > lo:
+            new = max(lo, cur - PW["step_w"])
+        elif t < PW["relax_c"] and cur < base:
+            new = min(base, cur + PW["step_w"])
+        else:
+            _power_now[pci] = cur
+            continue
+        if _set_power_cap(pci, new):
+            _power_now[pci] = new
+
+
 def thermal_guard():
     """Called by the watchdog.  Returns True while llm auto-recovery must stay paused.
-      - hot GPU used by the model >= fallback_c -> switch to `fallback_model`
-      - any GPU >= stop_c                        -> stop llm, resume below resume_c"""
+      1. power_throttle: lower the hot GPU's power cap step by step (optional)
+      2. hot GPU used by the model >= fallback_c -> switch to `fallback_model` (optional)
+      3. any GPU >= stop_c -> stop llm (last resort), resume below resume_c"""
     global _thermal_hold
     temps = gpu_edge_temps()
     if not temps:
         return _thermal_hold
     hottest = max(temps.values())
+    if PW["enabled"]:
+        try:
+            power_throttle(temps)
+        except Exception as e:
+            print(f"[power] throttle error: {e}", flush=True)
     if _thermal_hold:
         if hottest < TH["resume_c"]:
             print(f"[thermal] down to {hottest:.0f}C, resuming recovery", flush=True)

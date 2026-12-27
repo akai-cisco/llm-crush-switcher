@@ -20,7 +20,7 @@ It was built for a home server with two old 8 GB GPUs (2 × Radeon RX 470, Vulka
 - **Model switching** with one request. Models are plain TOML: `-hf` repo, context size, sampling, device placement.
 - **Web panel** (served by the control server itself): model list, status, tokens/s, and Crush / log terminals in the browser.
 - **Watchdog**: restarts `llama-server`, Crush, ttyd and the helper servers if they die.
-- **Thermal guard** (AMD GPUs): switches to a light fallback model when the GPU the model uses gets too hot, and stops generation before the card crashes.
+- **Thermal management** (AMD GPUs): when a GPU gets hot it first **lowers that GPU's power cap step by step and keeps working on the same model**; swapping to a light fallback model and stopping generation before the card crashes are optional/last-resort steps. See [Thermal management](#thermal-management).
 - **Per-model embedding device**, so a big model can take the whole VRAM and the embedding server moves to the CPU.
 - Optional bearer-token auth for the API, optional basic auth for the browser terminals.
 
@@ -86,7 +86,9 @@ All keys are documented in [`config.example.toml`](config.example.toml) and [`mo
 | config `[llama]` | `common_args`, `default_device_args` | flags for every model / default GPU placement |
 | config `[llama]` | `default_model_on_boot` | model started when the service starts |
 | config `[crush]` | `ttyd_credential` | `"user:password"` for the browser terminals |
-| config `[thermal]` | `gpu_pci`, `fallback_model` | map `Vulkan0` → PCI address (`lspci`) and pick a light model |
+| config `[thermal]` | `gpu_pci`, `stop_c` | map `Vulkan0` → PCI address (`lspci`); hard stop temperature |
+| config `[thermal.power]` | `soft_c`, `base_w`, `min_w` | power-cap throttling: start temperature and the cap range per GPU |
+| config `[thermal]` | `fallback_model` | optional light model to swap to; leave empty to never swap |
 | models | `args`, `device_args`, `embed_device` | per-model llama-server flags |
 
 The command line that is run is: `llama-server` + `common_args` + `--host/--port` + `device_args` + the model's `args`. For a repeated flag the **last one wins** in llama-server, so a model can override `--ubatch-size` etc.
@@ -99,9 +101,53 @@ Measured on the author's machine; treat as starting points.
 - If the last few layers fall off the GPU, `--fit-target 256` (MiB of free memory to keep, default 1024) often brings all layers back (49/53 → 53/53 layers, 5.8 → 9.3 tok/s for a 28B dense model).
 - **MoE models need all parameters in GPU + RAM.** A 31B-A3B Q4_0 (17.8 GB) ran at ~33 tok/s with ~3.8 GB of experts on the CPU; a 28B dense 3-bit model ran at ~10 tok/s.
 - Hybrid/Mamba and sliding-window models have tiny KV caches, so **128k context costs only a few hundred MB**. Check `n_ctx_train` with `curl localhost:8080/v1/models` before going long, and remember prompt processing is slow on old GPUs (~50 tok/s), so a cold 100k-token prompt takes a long time.
-- **Heat**: the GPU sitting next to the CPU/PSU reached 94 °C and hung (sensors showed 511 °C, `amdgpu` errors, only a power cycle helped). New thermal paste, a power cap (`scripts/gpu-limits.sh`, e.g. 55–65 W for the hot card) and the thermal guard fixed it.
+- **Heat**: the GPU sitting next to the CPU/PSU reached 94 °C and hung (sensors showed 511 °C, `amdgpu` errors, only a power cycle helped). New thermal paste, a power cap (`scripts/gpu-limits.sh`, e.g. 55–65 W for the hot card) and the thermal management below fixed it. Even with a 55 W cap that card later hit 91 °C during long sessions (128k context, long generations), which is why the cap is now lowered dynamically instead of swapping models.
 - **Polaris runtime PM ("BACO")** can make `sensors` show N/A and `power1_cap` return "Device or resource busy". `gpu-limits.sh` writes `on` to `power/control` for that reason.
 - hwmon numbers change across reboots, so temperatures are looked up by PCI address.
+
+## Thermal management
+
+Old GPUs in a cramped case overheat. The watchdog (every 15 s) reads each GPU's edge temperature (`/sys/class/hwmon`, found by PCI address because hwmon numbers change on reboot) and reacts in three steps, in this order:
+
+| Step | When | What happens |
+|---|---|---|
+| 1. Power throttle | hot GPU ≥ `soft_c` (85 °C) | lower that GPU's power cap by `step_w` (5 W) per cycle, down to `min_w`. Below `relax_c` (78 °C) raise it again, up to `base_w`. **Same model keeps running**, just slower |
+| 2. Fallback model (optional) | still ≥ `fallback_c` (90 °C) and `fallback_model` is set | switch to a light model that avoids the hot GPU. Leave `fallback_model` empty to never swap |
+| 3. Stop (last resort) | any GPU ≥ `stop_c` (92 °C) | stop llama-server; auto-recovery is paused until every GPU is below `resume_c` (75 °C) |
+
+### Setup
+
+1. List the GPUs and their normal caps in `/etc/llm-switcher/gpu-limits.conf`, e.g. `GPU_CAPS="0000:17:00.0=55 0000:65:00.0=85"` (`<PCI address>=<watts>`; find addresses with `lspci | grep VGA`).
+2. Run `./scripts/install.sh --gpu-limits`. It installs the boot-time cap service **and** a small root helper (`/usr/local/sbin/gpu-cap.sh`) plus a sudoers rule that lets your user run only that helper. The helper accepts only PCI addresses listed in `GPU_CAPS` and clamps the value to the driver's min/max. Writing `power1_cap` needs root, which is why the control server cannot do it directly.
+3. In `config.toml`:
+
+```toml
+[thermal]
+enabled = true
+fallback_model = ""          # never swap models
+
+[thermal.gpu_pci]
+Vulkan0 = "0000:17:00.0"     # llama.cpp device name -> PCI address
+Vulkan1 = "0000:65:00.0"
+
+[thermal.power]
+enabled = true
+[thermal.power.base_w]
+"0000:17:00.0" = 55
+"0000:65:00.0" = 85
+[thermal.power.min_w]        # a GPU without an entry is never throttled
+"0000:17:00.0" = 35
+```
+
+4. Watch it work: `journalctl -u llm-crush-switcher -f | grep -E 'power|thermal'` shows lines like `[power] 0000:17:00.0 -> 50W OK`.
+
+### Notes
+
+- **Be careful when changing caps under load.** The author's hot GPU once hung while its cap was being changed during a heavy run. The cause was never confirmed (sustained heat is the more likely culprit), so steps are small (5 W). Try the helper by hand first: `sudo -n /usr/local/sbin/gpu-cap.sh 0000:17:00.0 50`.
+- On the author's dual RX 470 setup, capping the hot card to 45–50 W did not noticeably slow generation (decoding is mostly memory-bound), so a lower `base_w` is worth trying before anything else. Watch the log: if the cap keeps bouncing between two values (e.g. 50 ⇄ 55 W every minute or two), lower `base_w` or `relax_c` so it settles instead of changing under load all the time.
+- Throttling trades speed for continuity. If the cap sits at `min_w` for long periods, fix the cooling instead (fan speed, dust, airflow, thermal paste): watch `temp1_input`, `fan1_input`, `pwm1`, `power1_cap` under load.
+- `soft_c`, `relax_c` and `min_w` are starting points. Tune them to your cards.
+- Only AMD GPUs exposed through `amdgpu` hwmon are supported.
 
 ## HTTPS (reverse proxy)
 
@@ -126,7 +172,7 @@ This server **starts processes on your machine**. The browser terminal (ttyd) gi
 ## Status and limits
 
 - Derived from the author's private control server that has been used daily (Ubuntu 26.04, Dell Precision 5820, Xeon W-2123, 32 GB RAM, 2 × RX 470 8 GB, llama.cpp b13716, Crush v0.99.0).
-- This public version is a refactor (config in TOML, features made optional, SD / VLM / RAG-search endpoints of the private version removed). It was smoke-tested with a fake `llama-server` (switching, auth, watchdog recovery, tokens/s parsing). The AMD thermal guard, ttyd, DuckDuckGo and embedding paths were ported unchanged but **not re-run in that test**; please report issues.
+- This public version is a refactor (config in TOML, features made optional, SD / VLM / RAG-search endpoints of the private version removed). It was smoke-tested with a fake `llama-server` (switching, auth, watchdog recovery, tokens/s parsing). The power-throttle / fallback / stop logic was additionally checked with simulated temperatures (stepping down, hysteresis, floor, stop). In the author's private version it has been observed on real hardware during long sessions: the hot card's cap stepped down from 55 W to 45 W and back without any model swap or stop, and generation did not feel slower (not benchmarked). The ttyd, DuckDuckGo and embedding paths were ported unchanged but **not re-run in the sandbox test**; please report issues.
 - Single user, single model at a time (`--parallel 1`), one machine.
 
 ## License

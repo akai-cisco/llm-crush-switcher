@@ -56,12 +56,31 @@ hf_file = "multilingual-e5-base-q8_0.gguf"
 default_device = "Vulkan0"  # a model can override with `embed_device` ("none" = CPU)
 
 [thermal]                   # AMD GPUs only (reads /sys/class/hwmon/*/temp1_input)
+# Three lines of defence, in this order:
+#   1. [thermal.power]  lower the hot GPU's power cap step by step, keep the same model
+#   2. fallback_model   swap to a light model when still >= fallback_c (optional)
+#   3. stop_c           stop llama-server until it cools below resume_c (last resort)
 enabled = false
 fallback_c = 90             # hot GPU used by the model -> switch to fallback_model
 stop_c = 92                 # any GPU -> stop llama-server until it cools down
 resume_c = 75
-fallback_model = ""         # a light model that avoids the hot GPU (key in models.toml)
+fallback_model = ""         # empty = never swap models (recommended with [thermal.power])
 
 [thermal.gpu_pci]           # llama.cpp device name -> PCI address (see `lspci`)
 # Vulkan0 = "0000:17:00.0"
 # Vulkan1 = "0000:65:00.0"
+
+[thermal.power]             # needs scripts/install.sh --gpu-limits (root helper + sudoers)
+enabled = false
+soft_c = 85                 # at/above: lower the cap one step per watchdog cycle
+relax_c = 78                # below: raise it back one step, up to base_w
+step_w = 5
+helper = "/usr/local/sbin/gpu-cap.sh"
+
+[thermal.power.base_w]      # normal cap per GPU (same values as GPU_CAPS in gpu-limits.conf)
+# "0000:17:00.0" = 55
+# "0000:65:00.0" = 85
+
+[thermal.power.min_w]       # never go below this (a GPU without an entry is never throttled)
+# "0000:17:00.0" = 35
+# "0000:65:00.0" = 55

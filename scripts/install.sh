@@ -21,6 +21,17 @@ sed -e "s|@USER@|$USER_NAME|g" -e "s|@INSTALL_DIR@|$ROOT|g" -e "s|@PYTHON@|$PYTH
   "$ROOT/systemd/llm-crush-switcher.service.in" | sudo tee /etc/systemd/system/llm-crush-switcher.service >/dev/null
 
 if [ "$GPU" = 1 ]; then
+  # root helper that sets ONE GPU's power cap (used by the thermal power throttle)
+  sudo install -m 0755 "$ROOT/scripts/gpu-cap.sh" /usr/local/sbin/gpu-cap.sh
+  SUDOERS_TMP="$(mktemp)"
+  echo "$USER_NAME ALL=(root) NOPASSWD: /usr/local/sbin/gpu-cap.sh" > "$SUDOERS_TMP"
+  if sudo visudo -cf "$SUDOERS_TMP" >/dev/null; then
+    sudo install -m 0440 "$SUDOERS_TMP" /etc/sudoers.d/llm-switcher-gpu-cap
+  else
+    echo "sudoers entry failed validation; not installed" >&2
+  fi
+  rm -f "$SUDOERS_TMP"
+
   sudo install -m 0755 "$ROOT/scripts/gpu-limits.sh" /usr/local/sbin/gpu-limits.sh
   sudo install -m 0644 "$ROOT/systemd/gpu-limits.service" /etc/systemd/system/gpu-limits.service
   sudo mkdir -p /etc/llm-switcher
